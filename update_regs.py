@@ -166,8 +166,13 @@ _MONTH_MAP = {
 }
 _LANG_RE = re.compile(r'\b(English|Kannada|Tamil|Hindi|Telugu|Malayalam|Marathi)\b', re.IGNORECASE)
 
+_NOSPACE_DATE_RE = re.compile(r'(\d{1,2})(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)', re.IGNORECASE)
+def _space_dates(t):
+    """'27Jan-02Feb 2027' → '27 Jan-02 Feb 2027' so the date patterns below can match."""
+    return _NOSPACE_DATE_RE.sub(r'\1 \2', t)
+
 def extract_start_date(text):
-    t = text.lower()
+    t = _space_dates(text).lower()
     # Pattern 0a: "06-Sep-2026" — DD-Mon-YYYY with hyphens (Pivot Event file format)
     m = re.search(r'\b(\d{1,2})-(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)\w*-(20\d{2})\b', t)
     if m:
@@ -185,7 +190,7 @@ def extract_start_date(text):
     # Pattern 0: cross-month range "29 Oct - 01 Nov 2026" or "29 Oct – 01 Nov 2026"
     # The year sits at the end with the end-month; we extract the start day+month.
     m = re.search(
-        r'\b(\d{1,2})\s+(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)\w*\s*[-–]\s*\d{1,2}\s+\w+\s+(20\d{2})\b',
+        r'\b(\d{1,2})\s+(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)\w*\s*[-–]\s*\d{1,2}\s+\w+[,\s]+(20\d{2})\b',
         t)
     if m:
         return f"{m.group(3)}-{_MONTH_MAP[m.group(2)]}-{m.group(1).zfill(2)}"
@@ -206,13 +211,13 @@ def extract_start_date(text):
 
 def extract_end_date(text):
     """Extract end date from programme name strings like '11-14 Feb 2027' or '17-20 Sep 2026'."""
-    t = text.lower()
+    t = _space_dates(text).lower()
     # Pattern: "DD-DD Mon YYYY" same-month range → end is second DD
     m = re.search(r'\b\d{1,2}-(\d{1,2})\s+(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)\w*[,\s]+(20\d{2})\b', t)
     if m:
         return f"{m.group(3)}-{_MONTH_MAP[m.group(2)]}-{m.group(1).zfill(2)}"
     # Pattern: "DD Mon - DD Mon YYYY" cross-month range → end is second DD+Mon
-    m = re.search(r'\b\d{1,2}\s+\w+\s*[-–]\s*(\d{1,2})\s+(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)\w*\s+(20\d{2})\b', t)
+    m = re.search(r'\b\d{1,2}\s+\w+\s*[-–]\s*(\d{1,2})\s+(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)\w*[,\s]+(20\d{2})\b', t)
     if m:
         return f"{m.group(3)}-{_MONTH_MAP[m.group(2)]}-{m.group(1).zfill(2)}"
     # Pattern: "DD-Mon to DD-Mon YYYY" with hyphens
@@ -252,12 +257,21 @@ def find_all_files():
     return candidates
 
 # ── Export .numbers → CSV via AppleScript ────────────────────────────────────
+_NUMBERS_CSV_CACHE = {}   # numbers_path → exported CSV text (so each .numbers file is exported once per run)
+
 def export_numbers_to_csv(numbers_path, tmp_csv):
+    # Reuse an earlier export of the same file in this run (avoids reopening it in Numbers)
+    if numbers_path in _NUMBERS_CSV_CACHE:
+        with open(tmp_csv, 'w', encoding='utf-8') as fh:
+            fh.write(_NUMBERS_CSV_CACHE[numbers_path])
+        return True
     script = f'''
 tell application "Numbers"
-    open POSIX file "{numbers_path}"
-    delay 2
-    set theDoc to front document
+    set theDoc to open POSIX file "{numbers_path}"
+    repeat 20 times
+        if (count of documents) > 0 then exit repeat
+        delay 0.5
+    end repeat
     export theDoc to POSIX file "{tmp_csv}" as CSV
     close theDoc saving no
 end tell
@@ -269,6 +283,11 @@ end tell
     if not os.path.exists(tmp_csv):
         print(f"  ✗ CSV not created — is Numbers installed?")
         return False
+    try:
+        with open(tmp_csv, encoding='utf-8-sig', errors='replace') as fh:
+            _NUMBERS_CSV_CACHE[numbers_path] = fh.read()
+    except Exception:
+        pass
     return True
 
 # ── Detect and parse CRM "Total row" xlsx format ─────────────────────────────
@@ -1201,37 +1220,58 @@ def read_hall_capacity(html):
     try: return json.loads(obj_m.group(1))
     except: return {}
 
-def parse_pivot_capacities(xlsx_path):
-    """Extract Maximum Attendees Number from Pivot Event file.
-    Returns dict: 'progLabel|html_centre|YYYY-MM' → capacity
-    """
-    if not HAS_OPENPYXL: return {}
+def _read_pivot_rows(pivot_path):
+    """Return the Pivot Event sheet as a list of row tuples (.xlsx/.xlsm via openpyxl,
+    .numbers via Numbers → CSV export on macOS)."""
+    ext = os.path.splitext(pivot_path)[1].lower()
+    if ext == '.numbers':
+        if sys.platform != 'darwin':
+            print("  ⚠ .numbers pivot needs macOS (Numbers app) to read capacity")
+            return []
+        tmp_csv = tempfile.mktemp(suffix=".csv")
+        try:
+            if not export_numbers_to_csv(pivot_path, tmp_csv): return []
+            with open(tmp_csv, newline='', encoding='utf-8-sig', errors='replace') as fh:
+                return [tuple(r) for r in csv.reader(fh)]
+        finally:
+            if os.path.exists(tmp_csv): os.remove(tmp_csv)
+    if not HAS_OPENPYXL: return []
     try:
-        wb = openpyxl.load_workbook(xlsx_path, data_only=True)
-        ws = wb.active
+        wb = openpyxl.load_workbook(pivot_path, data_only=True)
+        return list(wb.active.iter_rows(values_only=True))
     except Exception as e:
         print(f"  ⚠ Could not open pivot file for capacity: {e}")
+        return []
+
+def parse_pivot_capacities(xlsx_path):
+    """Extract Maximum Attendees Number from Pivot Event file (.xlsx or .numbers).
+    Returns dict: 'progLabel|html_centre|YYYY-MM' → capacity
+    """
+    rows = _read_pivot_rows(xlsx_path)
+    if not rows: return {}
+
+    # Find header row + "Maximum Attendees Number" column (scan first 5 rows)
+    max_att_col, hdr_idx = None, None
+    for ri, hrow in enumerate(rows[:5]):
+        for i, h in enumerate(hrow):
+            if h and 'maximum' in str(h).lower():
+                max_att_col, hdr_idx = i, ri
+                break
+        if max_att_col is not None: break
+    if max_att_col is None:
+        print("  ⚠ 'Maximum Attendees Number' column not found in pivot")
         return {}
 
-    # Find which column is "Maximum Attendees Number"
-    headers = list(ws.iter_rows(min_row=2, max_row=2, values_only=True))[0]
-    max_att_col = None
-    for i, h in enumerate(headers):
-        if h and 'maximum' in str(h).lower():
-            max_att_col = i
-            break
-    if max_att_col is None: return {}
-
     caps = {}
-    for row in ws.iter_rows(min_row=4, values_only=True):
+    for row in rows[hdr_idx+1:]:
+        if not row: continue
         v0 = row[0]
         if not v0: continue
         s = str(v0).strip()
         if not s or s.lower() in ('total',): continue
-        indent = len(str(v0)) - len(s)
-        if indent < 8: continue   # skip group headers, only detail rows
+        # Group header rows (e.g. "Jayanagar") have no programme/date → skipped below
 
-        try: cap = int(row[max_att_col] or 0)
+        try: cap = int(float(row[max_att_col] or 0)) if max_att_col < len(row) else 0
         except: cap = 0
         if cap <= 0: continue
 
@@ -1603,7 +1643,8 @@ if __name__ == '__main__':
         print(f"\n  ⚠ IE Online current month file not found in {SANTHOSHA_DIR}")
 
     # Extract hall capacities from Pivot Event file
-    pivot_files = [f for f in files if 'pivot event' in os.path.basename(f).lower()]
+    pivot_files = sorted([f for f in files if 'pivot event' in os.path.basename(f).lower()],
+                         key=os.path.getmtime)   # newest pivot last → pivot_files[-1]
     hall_caps = {}
     if pivot_files:
         print(f"\nExtracting hall capacities from {os.path.basename(pivot_files[-1])} …")
