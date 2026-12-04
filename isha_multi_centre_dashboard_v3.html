@@ -8270,6 +8270,62 @@ let _regSortAsc  = true;
 let _regView     = 'tiles'; // 'tiles' | 'table'
 let _regTypeFilter = 'all'; // 'all'|'hatha'|'ie'|'advanced'|'satsang'|'women'
 let _regCapFilter  = 'all'; // 'all'|'0-25'|'25-50'|'50-75'|'75-100'
+// ── Centre multi-select filter (Reg Counts) ──────────────────────────────
+let _regCentreFilter = new Set();   // empty = all centres
+let _regCentreDdOpen = false;
+let _regCentreOpts   = [];
+let _regCentreRebuild = null;
+function _applyRegCentreFilter(rows){
+  // Options = centres present after type/capacity filters (+ any still-selected ones)
+  _regCentreOpts = [...new Set([...rows.map(r=>r.centre), ..._regCentreFilter])].filter(Boolean).sort((a,b)=>a.localeCompare(b));
+  if(_regCentreFilter.size) rows.splice(0, rows.length, ...rows.filter(r=>_regCentreFilter.has(r.centre)));
+}
+function _regCentreToggle(i){
+  const c=_regCentreOpts[i]; if(c===undefined) return;
+  if(_regCentreFilter.has(c)) _regCentreFilter.delete(c); else _regCentreFilter.add(c);
+  _regCentreDdOpen=true; _regCentreRebuild&&_regCentreRebuild();
+}
+function _regCentreAll(clear){
+  _regCentreFilter = clear ? new Set() : new Set(_regCentreOpts);
+  _regCentreDdOpen=true; _regCentreRebuild&&_regCentreRebuild();
+}
+function _regCentreClear(){ _regCentreFilter=new Set(); _regCentreDdOpen=false; _regCentreRebuild&&_regCentreRebuild(); }
+function _regCentreDdToggle(){ _regCentreDdOpen=!_regCentreDdOpen; _regCentreRebuild&&_regCentreRebuild(); }
+document.addEventListener('click', function(e){
+  if(!_regCentreDdOpen) return;
+  if(e.target.closest && e.target.closest('.reg-centre-dd')) return;
+  _regCentreDdOpen=false; _regCentreRebuild&&_regCentreRebuild();
+});
+function _regCentreFilterBar(rebuildFn){
+  _regCentreRebuild = rebuildFn;
+  if(_regCentreOpts.length < 2 && !_regCentreFilter.size) return '';
+  const n=_regCentreFilter.size;
+  const label = n===0 ? 'All centres' : n===1 ? [..._regCentreFilter][0] : `${n} centres selected`;
+  const items = _regCentreOpts.map((c,i)=>{
+    const on=_regCentreFilter.has(c);
+    return `<label style="display:flex;align-items:center;gap:8px;padding:6px 10px;border-radius:6px;cursor:pointer;font-size:.74rem;color:var(--navy);background:${on?'#eef1f8':'transparent'}">
+      <input type="checkbox" ${on?'checked':''} onchange="_regCentreToggle(${i})" style="accent-color:var(--navy);cursor:pointer">
+      <span style="white-space:nowrap">${c}</span></label>`;
+  }).join('');
+  const chips = n ? [..._regCentreFilter].sort().map(c=>{
+    const i=_regCentreOpts.indexOf(c);
+    return `<span style="display:inline-flex;align-items:center;gap:5px;padding:3px 6px 3px 10px;border-radius:14px;background:var(--navy);color:#fff;font-size:.66rem;font-weight:700;white-space:nowrap">${c}
+      <span onclick="event.stopPropagation();_regCentreToggle(${i})" style="cursor:pointer;opacity:.75;padding:0 3px">✕</span></span>`;
+  }).join('') + `<span onclick="_regCentreClear()" style="cursor:pointer;font-size:.68rem;font-weight:700;color:var(--muted);text-decoration:underline;margin-left:2px">Clear</span>` : '';
+  return `<div style="margin-bottom:12px;display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+    <div class="reg-centre-dd" style="position:relative;display:inline-block">
+      <button onclick="_regCentreDdToggle()"
+        style="display:inline-flex;align-items:center;gap:8px;padding:6px 14px;border:1px solid ${n?'var(--navy)':'var(--border)'};border-radius:10px;background:${n?'#eef1f8':'var(--surface)'};color:var(--navy);font-size:.72rem;font-weight:700;cursor:pointer;white-space:nowrap">
+        <span style="color:var(--muted);font-weight:600">Centre:</span> ${label} <span style="font-size:.6rem">${_regCentreDdOpen?'▲':'▼'}</span>
+      </button>
+      ${_regCentreDdOpen ? `<div style="position:absolute;top:calc(100% + 4px);left:0;z-index:50;min-width:230px;max-height:320px;overflow:auto;background:#fff;border:1px solid var(--border);border-radius:10px;box-shadow:0 6px 20px rgba(0,0,0,.12);padding:6px">
+        <div style="display:flex;justify-content:space-between;padding:4px 10px 8px;border-bottom:1px solid var(--border);margin-bottom:4px">
+          <span onclick="_regCentreAll(false)" style="cursor:pointer;font-size:.68rem;font-weight:700;color:var(--navy)">Select all</span>
+          <span onclick="_regCentreAll(true)" style="cursor:pointer;font-size:.68rem;font-weight:700;color:var(--muted)">Clear</span>
+        </div>${items}</div>` : ''}
+    </div>${chips}
+  </div>`;
+}
 let _showAllHist = false;   // false = last 3 days, true = all history
 let _regCountRows = [];        // last rendered rows — used by export
 let _regCountHistDates = [];   // last rendered history date labels — used by export
@@ -8664,6 +8720,9 @@ function buildRegCounts(centre){
     }));
   }
 
+  // Apply centre multi-select filter
+  _applyRegCentreFilter(rows);
+
   _regCountRows = rows; // store for export
 
   // ── History setup ────────────────────────────────────────────────────────
@@ -8736,7 +8795,7 @@ function buildRegCounts(centre){
   </div>`;
 
   if(!rows.length){
-    el.innerHTML = typeFilterBarEarly + capFilterBarEarly + `<div style="padding:24px;color:var(--muted);font-size:.8rem">No upcoming programmes found for this filter.</div>`;
+    el.innerHTML = typeFilterBarEarly + capFilterBarEarly + _regCentreFilterBar(()=>buildRegCounts(centre||'')) + `<div style="padding:24px;color:var(--muted);font-size:.8rem">No upcoming programmes found for this filter.</div>`;
     return;
   }
 
@@ -9074,7 +9133,7 @@ function buildRegCounts(centre){
     </div>
   </div>`;
 
-  el.innerHTML = typeFilterBar + capFilterBar + `
+  el.innerHTML = typeFilterBar + capFilterBar + _regCentreFilterBar(()=>buildRegCounts(centre||'')) + `
     <div style="margin-bottom:14px;display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px">
       <div>
         <div style="font-size:1rem;font-weight:800;color:var(--navy)">${isAll?'All Centres':centre} — ${{all:'Registration Counts',hatha:'Hatha Yoga',ie:'Inner Engineering',advanced:'Advanced Programs',satsang:'Monthly Satsang',women:"Women's Program"}[_regTypeFilter]||'Registration Counts'}</div>
@@ -12952,6 +13011,9 @@ function buildAdminRegCounts(){
     }));
   }
 
+  // Apply centre multi-select filter
+  _applyRegCentreFilter(rows);
+
   _regCountRows = rows; // store for export
 
   // ── History setup ────────────────────────────────────────────────────────
@@ -13258,7 +13320,7 @@ function buildAdminRegCounts(){
     </div>
   </div>`;
 
-  el.innerHTML= typeFilterBarAdm + capFilterBarAdm + `
+  el.innerHTML= typeFilterBarAdm + capFilterBarAdm + _regCentreFilterBar(()=>buildAdminRegCounts()) + `
     <div style="margin-bottom:16px;display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px">
       <div>
         <div style="font-size:1.05rem;font-weight:800;color:var(--navy)">${{all:'Registration Counts',hatha:'Hatha Yoga',ie:'Inner Engineering',advanced:'Advanced Programs',satsang:'Monthly Satsang',women:"Women's Program"}[_regTypeFilter]||'Registration Counts'} — All Centres</div>
